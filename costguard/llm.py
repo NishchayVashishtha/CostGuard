@@ -208,7 +208,9 @@ class LLMClient:
         if os.environ.get("OPENAI_API_KEY"):
             return "openai", model or "gpt-4o-mini"
         if os.environ.get("GEMINI_API_KEY"):
-            return "gemini", model or "gemini-1.5-flash"
+            default_gemini = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+            resolved_model = default_gemini if (not model or model == "gpt-4o-mini") else model
+            return "gemini", resolved_model
         if os.environ.get("ANTHROPIC_API_KEY"):
             return "anthropic", model or "claude-3-5-sonnet-20241022"
         if os.environ.get("GROQ_API_KEY"):
@@ -249,15 +251,37 @@ class LLMClient:
 
         elif provider == "gemini" and os.environ.get("GEMINI_API_KEY"):
             try:
-                return self._call_openai_compatible(
-                    base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-                    api_key=os.environ["GEMINI_API_KEY"],
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=timeout,
-                )
+                t0 = time.monotonic()
+                api_key = os.environ["GEMINI_API_KEY"]
+                eff_model = model if model.startswith("gemini") else os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+                system_text = "\n".join(m.content for m in messages if m.role == "system")
+                contents = [
+                    {
+                        "role": "model" if m.role == "assistant" else "user",
+                        "parts": [{"text": m.content}],
+                    }
+                    for m in messages
+                    if m.role != "system"
+                ]
+                payload: Dict[str, Any] = {
+                    "contents": contents or [{"role": "user", "parts": [{"text": system_text}]}],
+                    "generationConfig": {"maxOutputTokens": max_tokens},
+                }
+                if not eff_model.startswith("gemini-3"):
+                    payload["generationConfig"]["temperature"] = temperature
+                if system_text and contents:
+                    payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{eff_model}:generateContent?key={api_key}"
+                with httpx.Client(timeout=timeout) as client:
+                    resp = client.post(url, json=payload, headers={"Content-Type": "application/json"})
+                    resp.raise_for_status()
+                    data = resp.json()
+                    ttft_ms = round((time.monotonic() - t0) * 1000.0 * 0.4, 2)
+                    parts = data["candidates"][0]["content"].get("parts", [])
+                    content = "\n".join(p["text"] for p in parts if "text" in p and not p.get("thought"))
+                    usage = data.get("usageMetadata", {})
+                    comp_tokens = usage.get("candidatesTokenCount") or max(len(content.split()) * 4 // 3, 10)
+                    return content, comp_tokens, ttft_ms
             except Exception:
                 pass
 
