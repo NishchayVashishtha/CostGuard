@@ -87,7 +87,7 @@
           <td>${{ "%.5f"|format(t.total_cost_usd) }}</td>
           <td><button onclick="event.stopPropagation(); toggleWaterfall('{{ t.trace_id }}')" style="padding: 0.35rem 0.65rem; font-size: 0.8rem;">Waterfall</button></td>
         </tr>
-        <tr id="waterfall-row-{{ t.trace_id }}" style="display: none; background: #fafcfa;">
+        <tr id="waterfall-row-{{ t.trace_id }}" style="display: {% if loop.first %}table-row{% else %}none{% endif %}; background: #fafcfa;">
           <td colspan="8" style="padding: 1.25rem 1.5rem; border-bottom: 2px solid #d8e2dc;">
             <div style="margin-bottom: 0.75rem; display: flex; justify-content: space-between; align-items: center;">
               <span style="font-weight: 600; font-size: 0.95rem; color: #102e29;">Trace Hierarchy: <code>{{ t.trace_id }}</code></span>
@@ -109,10 +109,15 @@
                   </div>
                 </div>
 
-                <!-- Latency Bar Visualization -->
-                <div style="width: 100%; height: 6px; background: #e5ece8; border-radius: 3px; margin: 0.4rem 0; overflow: hidden;">
-                  {% set width_pct = (s.latency_ms / (t.latency_ms + 1) * 100) %}
-                  <div style="height: 100%; width: {{ width_pct if width_pct <= 100 else 100 }}%; background: {% if s.kind == 'workflow' %}#176a50{% elif s.kind == 'retrieval' %}#0284c7{% elif s.kind == 'llm' %}#8b5cf6{% elif s.kind == 'evaluation' %}#f59e0b{% else %}#64748b{% endif %};"></div>
+                <!-- Latency Waterfall Bar Visualization -->
+                <div style="width: 100%; height: 8px; background: #e5ece8; border-radius: 4px; margin: 0.4rem 0; overflow: hidden; position: relative;">
+                  {% set dur_ms = t.latency_ms if t.latency_ms > 0 else 1.0 %}
+                  {% set raw_offset = ((s.start_time - t.start_time) * 1000.0 / dur_ms) * 100.0 %}
+                  {% set offset_pct = 0.0 if raw_offset < 0 else (96.0 if raw_offset > 96.0 else raw_offset) %}
+                  {% set raw_width = (s.latency_ms / dur_ms) * 100.0 %}
+                  {% set max_width = 100.0 - offset_pct %}
+                  {% set width_pct = raw_width if raw_width <= max_width else max_width %}
+                  <div style="position: absolute; left: {{ '%.2f'|format(offset_pct) }}%; height: 100%; width: {{ '%.2f'|format(width_pct) }}%; min-width: 4px; border-radius: 4px; background: {% if s.kind == 'workflow' %}#176a50{% elif s.kind == 'retrieval' %}#0284c7{% elif s.kind == 'llm' %}#8b5cf6{% elif s.kind == 'evaluation' %}#f59e0b{% else %}#64748b{% endif %};"></div>
                 </div>
 
                 <!-- Span Attributes Badge List -->
@@ -177,11 +182,27 @@ async function runLiveLLM() {
     if (!res.ok) throw new Error(data.detail || 'Inference error');
 
     outBox.style.display = 'block';
+    outBox.style.background = '#eaf4ef';
+    outBox.style.borderColor = '#c7e2d3';
     badge.textContent = `Provider: ${data.provider} · Model: ${data.model}`;
     stats.textContent = `${data.latency_ms}ms · ${data.total_tokens} tokens (TTFT: ${data.ttft_ms}ms) · Trace: ${data.trace_id}`;
-    outText.textContent = data.content;
+    outText.innerHTML = '';
+    const p = document.createElement('div');
+    p.style.whiteSpace = 'pre-wrap';
+    p.textContent = data.content;
+    const hint = document.createElement('p');
+    hint.className = 'muted';
+    hint.style.cssText = 'margin: 0.6rem 0 0; font-size: 0.82rem;';
+    hint.innerHTML = 'New OpenTelemetry span captured. <a href="/observability">Refresh telemetry</a> to inspect it in the waterfall below.';
+    outText.appendChild(p);
+    outText.appendChild(hint);
   } catch (err) {
-    alert('Execution error: ' + err.message);
+    outBox.style.display = 'block';
+    outBox.style.background = '#fef2f2';
+    outBox.style.borderColor = '#fecaca';
+    badge.textContent = 'Execution Error';
+    stats.textContent = '';
+    outText.textContent = err.message;
   } finally {
     btn.disabled = false;
     btn.textContent = 'Execute LLM Call';

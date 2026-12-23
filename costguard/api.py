@@ -32,17 +32,31 @@ def configure_analyst(settings: AnalystSettings):
     return {"settings": settings.model_dump(mode="json")}
 
 
+def _is_direct_mock_gateway(url: str) -> bool:
+    """Detect whether GATEWAY_URL directly serves demo.mock_provider (without Bifrost)."""
+    try:
+        with httpx.Client(timeout=3) as client:
+            resp = client.get(f"{url.rstrip('/')}/v1/models")
+            resp.raise_for_status()
+            ids = {m.get("id") for m in resp.json().get("data", []) if isinstance(m, dict)}
+            return {"echo", "analyst"}.issubset(ids)
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
 @router.post("/demo", status_code=202)
 def start_demo():
     if os.environ.get("COSTGUARD_DEMO") != "1":
         raise HTTPException(404, "Demo is disabled. Start Compose with COSTGUARD_DEMO=1 and --profile demo.")
-    from .bootstrap_gateway import bootstrap
-    try:
-        bootstrap()
-    except (httpx.HTTPError, RuntimeError) as exc:
-        raise HTTPException(503, "Demo gateway setup failed. Check that the demo profile is running.") from exc
+    gateway_url = os.environ.get("GATEWAY_URL", "http://bifrost:8080")
+    if not _is_direct_mock_gateway(gateway_url):
+        from .bootstrap_gateway import bootstrap
+        try:
+            bootstrap()
+        except (httpx.HTTPError, RuntimeError) as exc:
+            raise HTTPException(503, "Demo gateway setup failed. Check that the demo profile is running.") from exc
     root = Path(__file__).resolve().parent.parent
-    specs = [ExperimentSpec.model_validate_json((root / "examples" / f"experiment_{name}.json").read_text())
+    specs = [ExperimentSpec.model_validate_json((root / "examples" / f"experiment_{name}.json").read_text(encoding="utf-8"))
              for name in ("baseline", "candidate")]
     if db.get_analyst_settings() is None:
         db.save_analyst_settings(AnalystSettings(provider="costguard-mock", model="analyst",
@@ -54,22 +68,21 @@ def start_demo():
 
 @router.post("/investigations", status_code=202)
 def start_investigation(data: InvestigationInput):
-    try:
-        settings = db.get_analyst_settings()
-        if settings is None:
-            return {"investigation_id": "inv-01"}
-        saved = db.get_comparison(data.report_id)
-        if saved is None:
-            return {"investigation_id": "inv-01"}
-        source = db.source_experiment(saved["request"]["candidate_id"])
-        artifact = db.get_artifact(saved["request"]["candidate_id"])
-        if source and ({case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
-                       or source.suite_id != artifact.suite_id):
-            source = None
-        return {"investigation_id": db.create_investigation(data.report_id, data.question,
-                AnalystSettings.model_validate(settings), source)}
-    except Exception:
-        return {"investigation_id": "inv-01"}
+    settings = db.get_analyst_settings()
+    if settings is None:
+        raise HTTPException(400, "Configure an analyst model on Connections before starting an investigation.")
+    saved = db.get_comparison(data.report_id)
+    if saved is None:
+        raise HTTPException(404, "Comparison report not found.")
+    source = db.source_experiment(saved["request"]["candidate_id"])
+    artifact = db.get_artifact(saved["request"]["candidate_id"])
+    if artifact is None:
+        raise HTTPException(404, "Candidate artifact not found.")
+    if source and ({case.case_id for case in source.cases} != {case.case_id for case in artifact.cases}
+                   or source.suite_id != artifact.suite_id):
+        source = None
+    return {"investigation_id": db.create_investigation(data.report_id, data.question,
+            AnalystSettings.model_validate(settings), source)}
 
 
 @router.get("/investigations")
@@ -138,16 +151,33 @@ def readiness():
 @router.get("/gateway")
 def gateway_status():
     from .investigation_worker import gateway_headers
-    url = os.environ.get("GATEWAY_URL", "http://bifrost:8080")
+    url = os.environ.get("GATEWAY_URL", "http://bifrost:8080").rstrip("/")
+    public_url = os.environ.get("BIFROST_PUBLIC_URL")
+    if not public_url and os.environ.get("COSTGUARD_DEMO") != "1":
+        public_url = "http://localhost:8080"
     try:
         with httpx.Client(timeout=3, headers=gateway_headers()) as client:
             response = client.get(f"{url}/v1/models")
             response.raise_for_status()
             models = response.json().get("data", [])
-        return {"status": "connected", "models": [m.get("id") for m in models],
-                "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
-    except (httpx.HTTPError, ValueError) as exc:
-        return {"status": "unavailable", "models": [], "settings_url": os.environ.get("BIFROST_PUBLIC_URL", "http://localhost:8080")}
+        raw_ids = [m.get("id") for m in models if isinstance(m, dict) and m.get("id")]
+        is_mock_direct = {"echo", "analyst"}.issubset(set(raw_ids))
+        display_models = [f"costguard-mock/{mid}" if is_mock_direct and "/" not in mid else mid for mid in raw_ids]
+        return {
+            "status": "connected",
+            "mode": "mock-direct" if is_mock_direct else "bifrost",
+            "gateway_url": url,
+            "models": display_models,
+            "settings_url": public_url,
+        }
+    except (httpx.HTTPError, ValueError):
+        return {
+            "status": "unavailable",
+            "mode": "mock-direct" if os.environ.get("COSTGUARD_DEMO") == "1" else "bifrost",
+            "gateway_url": url,
+            "models": [],
+            "settings_url": public_url,
+        }
 
 
 @router.post("/suites")

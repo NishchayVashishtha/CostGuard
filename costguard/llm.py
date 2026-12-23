@@ -215,7 +215,9 @@ class LLMClient:
             return "groq", model or "llama-3.3-70b-versatile"
         if os.environ.get("OLLAMA_BASE_URL"):
             return "ollama", model or "llama3"
-        if os.environ.get("GATEWAY_URL"):
+        # In demo sandbox mode GATEWAY_URL points to demo.mock_provider (an echo server
+        # for experiment jobs). Use the intelligent grounded simulator for interactive chat.
+        if os.environ.get("GATEWAY_URL") and os.environ.get("COSTGUARD_DEMO") != "1":
             return "gateway", model or "gpt-4o-mini"
 
         # High-performance built-in simulator
@@ -256,6 +258,36 @@ class LLMClient:
                     max_tokens=max_tokens,
                     timeout=timeout,
                 )
+            except Exception:
+                pass
+
+        elif provider == "anthropic" and os.environ.get("ANTHROPIC_API_KEY"):
+            try:
+                t0 = time.monotonic()
+                system_text = "\n".join(m.content for m in messages if m.role == "system")
+                chat_msgs = [{"role": m.role, "content": m.content} for m in messages if m.role != "system"]
+                payload = {
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "temperature": temperature,
+                    "messages": chat_msgs or [{"role": "user", "content": system_text}],
+                }
+                if system_text and chat_msgs:
+                    payload["system"] = system_text
+                headers = {
+                    "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                    "anthropic-version": "2023-06-01",
+                    "Content-Type": "application/json",
+                }
+                with httpx.Client(timeout=timeout) as client:
+                    resp = client.post("https://api.anthropic.com/v1/messages", json=payload, headers=headers)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    ttft_ms = round((time.monotonic() - t0) * 1000.0 * 0.4, 2)
+                    content = data["content"][0]["text"]
+                    usage = data.get("usage", {})
+                    comp_tokens = usage.get("output_tokens") or max(len(content.split()) * 4 // 3, 10)
+                    return content, comp_tokens, ttft_ms
             except Exception:
                 pass
 

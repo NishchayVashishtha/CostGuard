@@ -94,7 +94,7 @@ class CostGuardRAGBot:
             if path.exists():
                 self.retriever.add_document(name, path.read_text(encoding="utf-8", errors="ignore"))
 
-    def ask(self, question: str, top_k: int = 2) -> Dict[str, Any]:
+    def ask(self, question: str, top_k: int = 2, provider: str | None = None) -> Dict[str, Any]:
         """
         Retrieves relevant context chunks and synthesizes an answer using the unified LLM Engine.
         Captures end-to-end Observability traces and spans.
@@ -125,7 +125,7 @@ class CostGuardRAGBot:
                 LLMMessage(role="user", content=question),
             ]
 
-            llm_res = default_llm_client.chat_completion(messages=messages)
+            llm_res = default_llm_client.chat_completion(messages=messages, provider=provider)
 
             return {
                 "question": question,
