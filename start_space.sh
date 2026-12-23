@@ -15,7 +15,7 @@ if [[ "$DATABASE_URL" == *"@127.0.0.1:5432/"* || "$DATABASE_URL" == *"@localhost
   fi
 
   if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5432 -U costguard >/dev/null 2>&1; then
-    "$PG_BIN/pg_ctl" -D /tmp/pgdata -l /tmp/pg.log -o "-k /tmp/pgrun -h 127.0.0.1 -p 5432" start
+    "$PG_BIN/pg_ctl" -D /tmp/pgdata -l /tmp/pg.log -o "-k /tmp/pgrun -h 127.0.0.1 -p 5432 -c shared_buffers=32MB -c work_mem=2MB -c maintenance_work_mem=16MB -c max_connections=15" start
   fi
 
   for i in $(seq 1 30); do
@@ -55,4 +55,4 @@ fi
 
 python -m costguard.runner &
 
-exec uvicorn main:app --host 0.0.0.0 --port 7860
+exec uvicorn main:app --host 0.0.0.0 --port "${PORT:-7860}"
